@@ -17,60 +17,69 @@ permissions:
 
 jobs:
   desktop:
-    name: Build ${{ matrix.archive }}
+    name: Build ${{ matrix.archives }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Both Macs on one runner: macOS runners are scarce, and a job
+          # waiting for a second one was cancelled before it started.
           - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: aether-macos-arm64.tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: aether-macos-x86_64.tar.gz
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            archives: aether-macos-arm64.tar.gz,aether-macos-x86_64.tar.gz
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: aether-windows-x86_64.zip
+            targets: x86_64-pc-windows-msvc
+            archives: aether-windows-x86_64.zip
     defaults:
       run:
         working-directory: aether
+        shell: bash
+    env:
+      TARGETS: ${{ matrix.targets }}
+      ARCHIVES: ${{ matrix.archives }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - uses: lukka/get-cmake@latest
       - if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
-      - name: Licenses
-        shell: bash
+        run: |
+          for target in ${TARGETS//,/ }; do
+            cargo build --release --target "$target"
+          done
+      # Each archive: the binary and its licenses, those of the crates
+      # built for its target among them.
+      - name: Package
         run: |
           py=python3
           if [ "$RUNNER_OS" = "Windows" ]; then py=python; fi
-          mkdir -p LICENSES
-          cp ../LICENSE LICENSES/aether-LICENSE.txt
-          "$py" ../third-party-notices.py --target ${{ matrix.target }} --output LICENSES/THIRD-PARTY-NOTICES.txt
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          cp -R LICENSES target/${{ matrix.target }}/release/LICENSES
-          cd target/${{ matrix.target }}/release
-          tar -czf ../../../${{ matrix.archive }} aether LICENSES
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Copy-Item -Recurse -Force LICENSES target/${{ matrix.target }}/release/LICENSES
-          Compress-Archive -Path target/${{ matrix.target }}/release/aether.exe,target/${{ matrix.target }}/release/LICENSES -DestinationPath ${{ matrix.archive }}
+          IFS=, read -ra targets <<< "$TARGETS"
+          IFS=, read -ra archives <<< "$ARCHIVES"
+          for i in "${!targets[@]}"; do
+            target="${targets[$i]}" archive="${archives[$i]}"
+            release="target/$target/release"
+            mkdir -p "$release/LICENSES"
+            cp ../LICENSE "$release/LICENSES/aether-LICENSE.txt"
+            "$py" ../third-party-notices.py --target "$target" --output "$release/LICENSES/THIRD-PARTY-NOTICES.txt"
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              pwsh -NoProfile -Command "Compress-Archive -Path $release/aether.exe,$release/LICENSES -DestinationPath $archive"
+            else
+              tar -czf "$archive" -C "$release" aether LICENSES
+            fi
+          done
+          ls -l aether-*
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.archive }}
-          path: aether/${{ matrix.archive }}
+          name: desktop-${{ runner.os }}
+          path: |
+            aether/aether-*.tar.gz
+            aether/aether-*.zip
           if-no-files-found: error
 
   # Static (musl) builds, so they run on any distribution, whatever its
