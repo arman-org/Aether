@@ -4,13 +4,21 @@ name: arman-build
 # transports, for Arman VPN's WARP engine: one archive per platform with
 # the binary and its licenses, and SHA256SUMS.txt. A tag arman-v* (for
 # example arman-v2.4.0-1) publishes them as a release; "Run workflow" only
-# builds.
+# builds. arman-sync calls it with upstream_ref, an upstream release tag
+# (v2.5.0): it then builds that tag's source and publishes it as
+# arman-<tag>-1.
 
 on:
   push:
     tags:
       - "arman-v*"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      upstream_ref:
+        description: An upstream release tag to build and publish, such as v2.5.0.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -42,6 +50,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          repository: ${{ inputs.upstream_ref && 'CluvexStudio/Aether' || github.repository }}
+          ref: ${{ inputs.upstream_ref || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
@@ -106,6 +116,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          repository: ${{ inputs.upstream_ref && 'CluvexStudio/Aether' || github.repository }}
+          ref: ${{ inputs.upstream_ref || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -185,6 +197,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          repository: ${{ inputs.upstream_ref && 'CluvexStudio/Aether' || github.repository }}
+          ref: ${{ inputs.upstream_ref || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -232,7 +246,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    if: startsWith(github.ref, 'refs/tags/arman-v')
+    if: startsWith(github.ref, 'refs/tags/arman-v') || inputs.upstream_ref
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -243,7 +257,18 @@ jobs:
           cd dist
           sha256sum *.tar.gz *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Source
+        id: source
+        if: inputs.upstream_ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.upstream_ref }}
+        run: |
+          sha=$(gh api "repos/CluvexStudio/Aether/commits/$REF" --jq .sha)
+          echo "note=Built from CluvexStudio/Aether $REF ($sha)." >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          body: Aether without Tor, Psiphon or the pluggable transports, built for Arman VPN's WARP engine.
+          tag_name: ${{ inputs.upstream_ref && format('arman-{0}-1', inputs.upstream_ref) || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          body: Aether without Tor, Psiphon or the pluggable transports, built for Arman VPN's WARP engine. ${{ steps.source.outputs.note }}
